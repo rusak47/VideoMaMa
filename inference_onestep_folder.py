@@ -376,7 +376,12 @@ if __name__ == "__main__":
                 export_to_video(generated_frames, video_save_path, fps=7)
                 print(f"Video saved to {video_save_path}")
 
+            del cond_frames, mask_frames, generated_frames
+            import gc; gc.collect()
+            torch.cuda.empty_cache()
         except Exception as e:
+            import gc; gc.collect()
+            torch.cuda.empty_cache()
             print(f"\nAn error occurred while processing {video_name}: {e}")
             print("Skipping to the next video.")
             continue

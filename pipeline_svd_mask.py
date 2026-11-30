@@ -941,9 +941,9 @@ class VideoInferencePipeline:
 
             frames = []
             # Process in chunks to avoid VRAM issues, especially for long videos
-            for i in range(0, pred_latents.shape[0], 8):
-                chunk = pred_latents[i: i + 8]
-                decoded_chunk = self.vae.decode(chunk, num_frames=chunk.shape[0]).sample
+            for i in range(0, pred_latents.shape[0], 2):
+                chunk = pred_latents[i: i + 2]
+                decoded_chunk = self.vae.decode(chunk, num_frames=chunk.shape[0]).sample.cpu()
                 frames.append(decoded_chunk)
 
             video_tensor = torch.cat(frames, dim=0)
@@ -958,10 +958,11 @@ class VideoInferencePipeline:
         return video_tensor * 2.0 - 1.0
 
     def _tensor_to_vae_latent(self, t: torch.Tensor):
-        """Encodes a video tensor into the VAE's latent space."""
+        """Encodes a video tensor into the VAE's latent space in small chunks."""
         video_length = t.shape[1]
         t = rearrange(t, "b f c h w -> (b f) c h w")
-        latents = self.vae.encode(t).latent_dist.sample()
+        latents_list = [self.vae.encode(t[i:i+4]).latent_dist.sample() for i in range(0, t.shape[0], 4)]
+        latents = torch.cat(latents_list, dim=0)
         latents = rearrange(latents, "(b f) c h w -> b f c h w", f=video_length)
         return latents * self.vae.config.scaling_factor
 
