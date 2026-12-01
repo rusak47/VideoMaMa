@@ -7,6 +7,7 @@ python run3.py \
   --dilate 3 --close 15 --chunk_size 16 --precision fp16
 
 2. Test 2: Anchor Point Hints Only (--anchor-points) — stamps 14px circular trimap hints around your positive points (label == 1) on keyframes ±2 frames so VideoMaMa locks onto dropped props/hands:bash
+##todo check for negative anchor points - only background should be assumed to avoid false negatives
 python run3.py \
   --video ~/Documents/sam3-masker/input/video/seg_0_600.mp4 \
   --mask ~/Documents/sam3-masker/input/mask/sam3/mask_output2.mp4_20s_pt0.mp4 \

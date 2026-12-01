@@ -196,10 +196,12 @@ def extract_and_process_chunks(
     return fps, idx
 
 
-def encode_matte_mp4(out_frames_dir: Path, output_mp4: str, fps: float):
+def encode_matte_mp4(out_frames_dir: Path, output_mp4: str, fps: float, expected_frames: int | None = None):
     pngs = sorted(out_frames_dir.rglob("*.png"), key=lambda p: (p.parent.name, p.name))
     if not pngs:
         raise RuntimeError(f"No output PNG frames found in {out_frames_dir}")
+    if expected_frames is not None:
+        pngs = pngs[:expected_frames]
 
     flat_dir = out_frames_dir.parent / "flat_seq"
     flat_dir.mkdir(parents=True, exist_ok=True)
@@ -273,7 +275,7 @@ def main():
             "--keep_aspect_ratio",
         ]
         subprocess.run(infer_cmd, check=True, env=env)
-        encode_matte_mp4(out_dir, args.output, fps)
+        encode_matte_mp4(out_dir, args.output, fps, expected_frames=count)
     finally:
         shutil.rmtree(work_dir, ignore_errors=True)
 

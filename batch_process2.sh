@@ -3,33 +3,46 @@ set -euo pipefail
 
 # --- Parse Arguments ---
 DRY_RUN=false
-for arg in "$@"; do
-    case "$arg" in
+LIMIT=0
+
+while [[ $# -gt 0 ]]; do
+    case "$1" in
         --dry-run|-n)
             DRY_RUN=true
+            shift
+            ;;
+        --limit|-l)
+            LIMIT="${2:?Error: --limit requires a positive integer (e.g. --limit 2)}"
+            shift 2
+            ;;
+        --limit=*)
+            LIMIT="${1#*=}"
+            shift
             ;;
         --help|-h)
-            echo "Usage: $0 [--dry-run|-n]"
+            echo "Usage: $0 [--dry-run|-n] [--limit|-l <count>]"
             exit 0
             ;;
         *)
-            echo "Unknown option: $arg"
-            echo "Usage: $0 [--dry-run|-n]"
+            echo "Unknown option: $1"
+            echo "Usage: $0 [--dry-run|-n] [--limit|-l <count>]"
             exit 1
             ;;
     esac
 done
 
 # --- Paths ---
-VIDEOMAMA_DIR="~/Documents/sam3-masker/VideoMaMa"
-INPUT_DIR="~/Documents/sam3-masker/input/video"
-MASK_DIR="~/Documents/sam3-masker/input/mask/sam3"
-OUTPUT_DIR="~/Documents/sam3-masker/output"
+BASE_DIR="$HOME/Documents/sam3-masker"
+VIDEOMAMA_DIR="$BASE_DIR/VideoMaMa"
+INPUT_DIR="$BASE_DIR/input/video"
+MASK_DIR="$BASE_DIR/input/mask/sam3"
+OUTPUT_DIR="$BASE_DIR/output"
+CHECK_SCRIPT="$BASE_DIR/check_frames.py"
 
 # --- Processing Settings (A/B tunable) ---
 DILATE=3
-CLOSE=15                                                      # Set to 0 to disable morphological closing
-ANCHOR_JSON="~/Documents/sam3-masker/anchors.json"     # Set to "" to disable anchor point hints
+CLOSE=15                                           # Set to 0 to disable morphological closing
+ANCHOR_JSON="$BASE_DIR/input/tracking_prompts.json" # Set to "" to disable anchor point hints
 ANCHOR_RADIUS=14
 ANCHOR_SPREAD=2
 CHUNK_SIZE=16
@@ -53,6 +66,11 @@ if [ "${#VIDEOS[@]}" -eq 0 ]; then
 fi
 
 COUNT=$(( ${#VIDEOS[@]} < ${#MASKS[@]} ? ${#VIDEOS[@]} : ${#MASKS[@]} ))
+if [ "$LIMIT" -gt 0 ] && [ "$LIMIT" -lt "$COUNT" ]; then
+    COUNT="$LIMIT"
+    echo "Limiting processing to first $COUNT segment(s)."
+fi
+
 CONCAT_LIST="$OUTPUT_DIR/vidmama_concat_list.txt"
 if [ "$DRY_RUN" = false ]; then
     : > "$CONCAT_LIST"
@@ -90,7 +108,7 @@ for (( i=0; i<COUNT; i++ )); do
         echo "[Skip] $OUT already exists and is non-empty."
     elif [ "$DRY_RUN" = true ]; then
         echo "[DRY RUN] Would execute:"
-        echo "  python run.py --video \"$VID\" --mask \"$MSK\" --output \"$OUT\" --dilate $DILATE ${EXTRA_ARGS[*]} --chunk_size $CHUNK_SIZE --width $WIDTH --height $HEIGHT --precision $PRECISION"
+        echo "  python run3.py --video \"$VID\" --mask \"$MSK\" --output \"$OUT\" --dilate $DILATE ${EXTRA_ARGS[*]} --chunk_size $CHUNK_SIZE --width $WIDTH --height $HEIGHT --precision $PRECISION"
     else
         python run3.py \
             --video "$VID" \
@@ -112,10 +130,29 @@ done
 FINAL_MERGED="$OUTPUT_DIR/vidmama_full_merged.mp4"
 echo "============================================================"
 if [ "$DRY_RUN" = true ]; then
-    echo "[DRY RUN] Would merge $COUNT segments into: $FINAL_MERGED"
+    echo "[DRY RUN] Would merge $COUNT segment(s) into: $FINAL_MERGED"
     echo "  ffmpeg -y -f concat -safe 0 -i \"$CONCAT_LIST\" -c copy \"$FINAL_MERGED\""
+    echo "[DRY RUN] Would run frame checks on:"
+    echo "  python3 \"$CHECK_SCRIPT\" \"$INPUT_DIR\""
+    echo "  python3 \"$CHECK_SCRIPT\" \"$MASK_DIR\""
+    echo "  python3 \"$CHECK_SCRIPT\" \"$OUTPUT_DIR\""
 else
-    echo "Merging all $COUNT segments into $FINAL_MERGED..."
+    echo "Merging $COUNT segment(s) into $FINAL_MERGED..."
     ffmpeg -y -f concat -safe 0 -i "$CONCAT_LIST" -c copy "$FINAL_MERGED"
-    echo "Done! Full refined alpha matte saved to: $FINAL_MERGED"
+    echo "Done! Refined alpha matte saved to: $FINAL_MERGED"
+
+    echo ""
+    echo "=== Frame Count Verification ==="
+    if [ -f "$CHECK_SCRIPT" ]; then
+        echo "--- Input Videos ($INPUT_DIR) ---"
+        python3 "$CHECK_SCRIPT" "$INPUT_DIR"
+        echo ""
+        echo "--- Input Masks ($MASK_DIR) ---"
+        python3 "$CHECK_SCRIPT" "$MASK_DIR"
+        echo ""
+        echo "--- VideoMaMa Output ($OUTPUT_DIR) ---"
+        python3 "$CHECK_SCRIPT" "$OUTPUT_DIR"
+    else
+        echo "Warning: $CHECK_SCRIPT not found; skipping frame check."
+    fi
 fi
