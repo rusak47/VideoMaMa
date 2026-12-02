@@ -1,126 +1,112 @@
-<div align="center">
-<h1>VideoMaMa: Mask-Guided Video Matting via Generative Prior</h1>
+# VideoMaMa Alpha Matting Pipeline (16 GB VRAM Edition)
 
-[**Sangbeom Lim**](https://sites.google.com/view/sangbeomlim/home)<sup>1</sup> · [**Seoung Wug Oh**](https://sites.google.com/view/seoungwugoh)<sup>2</sup> · [**Jiahui Huang**](https://gabriel-huang.github.io/)<sup>2</sup> · [**Heeji Yoon**](https://yoon-heez.github.io/
-)<sup>3</sup>  
-[**Seungryong Kim**](https://cvlab.kaist.ac.kr/members/faculty)<sup>3</sup> · [**Joon-Young Lee**](https://joonyoung-cv.github.io)<sup>2</sup>
+Chunked MP4 wrapper and batch automation for **VideoMaMa** (`inference_onestep_folder.py`), converting binary SAM 3 segmentation masks into smooth, motion-blur-aware grayscale alpha mattes at native **`1280x720`** resolution on a **16 GB GPU**.
 
-<sup>1</sup>Korea University&emsp;&emsp;&emsp;&emsp;<sup>2</sup>Adobe Research&emsp;&emsp;&emsp;&emsp;<sup>3</sup>KAIST AI
+---
 
-**CVPR 2026**
+## Key Architecture & Memory Workarounds Applied
 
-<a href="https://arxiv.org/abs/2601.14255"><img src='https://img.shields.io/badge/arXiv-VideoMaMa-red' alt='Paper PDF'></a>
-<a href='https://cvlab-kaist.github.io/VideoMaMa/'><img src='https://img.shields.io/badge/Project_Page-VideoMaMa-green' alt='Project Page'></a>
-<a href="https://huggingface.co/spaces/SammyLim/VideoMaMa" target='_blank'>
-<img src="https://img.shields.io/badge/Demo-%F0%9F%A4%97%20Hugging%20Face-blue">
-</a>
+Running stock `inference_onestep_folder.py` on a 600-frame (`20s`) `1280x720` video triggers immediate CUDA OOM (`15.61 GiB` limit) for four reasons. The following patches were applied to `pipeline_svd_mask.py`, `inference_onestep_folder.py`, and `run3.py`:
 
-### 🎉 [VideoMaMa++](https://github.com/cvlab-kaist/VideoMaMa-PlusPlus) is now available!
+1. **Chunked VAE Encoding & Decoding (`pipeline_svd_mask.py`):**
+   * **Problem:** `_tensor_to_vae_latent` encoded all frames simultaneously (`5.27 GiB` spike), and `vae.decode` decoded 8 frames at once while keeping all decoded tensors on CUDA (`1.76 GiB` spike during `torch.cat`).
+   * **Fix:** Patched `_tensor_to_vae_latent` to encode in **4-frame slices**, patched `vae.decode` to decode in **2-frame slices**, and moved each decoded slice immediately to CPU (`.float().cpu()`).
+2. **Inter-Chunk VRAM Cache Cleanup (`inference_onestep_folder.py`):**
+   * **Problem:** Batch processing leaked cached tensors between chunks, causing OOM on `chunk_0001` (`15.49 GiB` allocated).
+   * **Fix:** Added explicit `del cond_frames, mask_frames, generated_frames`, `gc.collect()`, and `torch.cuda.empty_cache()` after every chunk.
+3. **Chronological Frame Sorting & Exact Frame Count Trimming (`run3.py`):**
+   * **Sorting Fix:** Each chunk folder outputs `frame_0000.png..frame_0015.png`. Sorting strictly by `p.name` caused a 16x fast-forward loop. Updated `encode_matte_mp4` to sort by `(p.parent.name, p.name)`.
+   * **Trailing Padding Fix:** `inference_onestep_folder.py` pads partial trailing chunks (e.g., an 8-frame remainder at the end of a 600-frame segment) up to `--num_frames 16`, producing `608` frames instead of `600` and causing cumulative audio/video drift. Updated `encode_matte_mp4` to slice `pngs[:expected_frames]` so output frame counts match input videos 1:1.
+4. **Precision Compatibility (`--precision fp16`):**
+   * `transforms.ToPILImage()` throws `Got unsupported ScalarType BFloat16` on `bf16` CPU tensors unless cast with `.float()` or run with `--precision fp16`.
 
-<strong>VideoMaMa is a mask-guided video matting framework that leverages a video generative prior. By utilizing this prior, it supports stable performance across diverse video domains with fine-grained matting quality.</strong>
+---
 
-<div style="width: 100%; text-align: center; margin:auto;">
-    <img style="width:100%" src="assets/teaser.jpg">
-</div>
+## Mask Pre-Processing & Anchor Hinting (`run3.py`)
 
-For more visual results, go checkout our <a href="https://cvlab-kaist.github.io/VideoMaMa/" target="_blank">project page</a>
-</div>
+`run3.py` processes raw binary SAM 3 masks before passing them to VideoMaMa:
 
-## 📰 News
-VideoMaMa is an open-source project. If you find our work helpful, please consider giving this repository a ⭐.  
+* **Elliptical Dilation (`--dilate <px>`, default `3`):** Expands the binary mask boundary slightly so VideoMaMa can reconstruct soft hair, fingers, and motion blur. *(Tip: Use `--dilate 1` or `2` for fast-moving swords to avoid faint semi-transparent glow halos).*
+* **Morphological Closing & Hole Filling (`--close <px>`, default `0`):** Bridges small gaps at wrists/props and fills enclosed interior holes (`cv2.MORPH_CLOSE` + `cv2.floodFill`).
+* **Disconnected Blob Removal (`--keep-main-only`):** Drops isolated background islands not connected to the largest foreground silhouette or any positive anchor point.
+* **Global Anchor Point Hints (`--anchor-points <json>` + `--frame-offset <N>`):**
+  * Stamps positive anchor points (`label == 1`) as white trimap circles (`--anchor-radius 14`) across `±2` neighboring frames (`--anchor-spread 2`) to help VideoMaMa snap onto dropped extremities.
+  * Stamps negative anchor points (`label == 0`) as black exclusion circles (`--neg-radius 20`) **after** dilation—automatically ignoring any negative point that overlaps another object's positive point within `anchor_radius + neg_radius` pixels.
+  TODO - stamp only background object points (positive) as black exclusion circles.
 
-* **2026-01-19:** Our [Github Repo](https://github.com/cvlab-kaist/VideoMaMa) is opened!
-* **2026-02-07** [ComfyUI-VideoMaMa](https://github.com/okdalto/ComfyUI-VideoMaMa) is now available! (Thanks to [@okdalto](https://github.com/okdalto))
-* **2026-03-13** VideoMaMa is implemented on [CorridorKey](https://github.com/nikopueringer/CorridorKey)! (Thanks for [@nikopueringer](https://github.com/nikopueringer) for incredible work!)
-* **2026-04-01** VideoMaMa is implemented on [Sammie-Roto-2](https://github.com/Zarxrax/Sammie-Roto-2)! (Thanks for [@Zarxrax](https://github.com/Zarxrax) using our model!)
-* **2026-10-20** 🎉 [VideoMaMa++](https://github.com/cvlab-kaist/VideoMaMa) is out!
+### Single-Segment Command
 
-
-## 🔥 TODO
-- [x] Release Demo & Model checkpoint. (Jan 19, 2026)
-- [x] Release ArXiv paper. (Jan 19, 2026)
-- [x] Release Training Code. (Mar 14, 2026)
-- [ ] Evaluation Code.
-- [ ] Release MA-V dataset.
-
-# ⚙️ Setup
-Please run
 ```bash
-bash scripts/setup.sh
+python run3.py \
+  --video ~/sam3-masker/input/video/seg_0_600.mp4 \
+  --mask ~/sam3-masker/input/mask/sam3/mask_output2_20s_pt0.mp4 \
+  --output ~/sam3-masker/output/vidmama_pt0.mp4 \
+  --dilate 3 \
+  --close 15 \
+  --anchor-points ~/sam3-masker/input/tracking_prompts.json \
+  --frame-offset 0 \
+  --chunk_size 16 \
+  --width 1280 \
+  --height 720 \
+  --precision fp16
 ```
-it will down load stable video diffusion weight, and setup virtual enviroment needed to run whole codes.  
-We use `conda activate videomama`.
 
-This will download sam2 which is needed for training sam2-matte.
-
-
-# 🎮 Demo
-Please check [demo readme](demo/README.md).
-
-# 🎯 Inference
-[![Hugging Face Model Card](https://img.shields.io/badge/Hugging%20Face-VideoMaMa-orange?logo=huggingface&style=flat-square)](https://huggingface.co/SammyLim/VideoMaMa)
-
-VideoMaMa model checkpoint — available on the Hugging Face Hub: [SammyLim/VideoMaMa](https://huggingface.co/SammyLim/VideoMaMa).
-
-For inferencing video use this command.
 ```bash
-python inference_onestep_folder.py \
---base_model_path "<stabilityai/stable-video-diffusion-img2vid-xt_path>" \
---unet_checkpoint_path "<videomama_checkpoint_path>" \
---image_root_path "/assets/example/image" \
---mask_root_path "assets/example/mask" \
---output_dir "assets/example" \
-[--optional_arguments]
+#Test 1: Morphological Closing Only (--close 15) — closes interior clothing holes and bridges small gaps at wrists/props:bash
+python run3.py \
+  --video ~/Documents/sam3-masker/input/video/seg_0_600.mp4 \
+  --mask ~/Documents/sam3-masker/input/mask/sam3/mask_output2_20s_pt0.mp4 \
+  --output ~/Documents/sam3-masker/output/sam3_test01_close15_pt0.mp4 \
+  --dilate 3 --close 15 --chunk_size 16 --precision fp16
+
+#Test 2: Anchor Point Hints Only (--anchor-points) — stamps 14px circular trimap hints around your positive points (label == 1) on keyframes ±2 frames so VideoMaMa locks onto dropped props/hands:bash
+##todo check for negative anchor points - only background should be assumed to avoid false negatives
+python run3.py \
+  --video ~/Documents/sam3-masker/input/video/seg_0_600.mp4 \
+  --mask ~/Documents/sam3-masker/input/mask/sam3/mask_output2.mp4_20s_pt0.mp4 \
+  --output ~/Documents/sam3-masker/output/sam3_test_anchors_pt0.mp4 \
+  --dilate 3 --anchor-points ~/Documents/sam3-masker/input/tracking_prompts.json --anchor-radius 14 --anchor-spread 2 --chunk_size 16 --precision fp16
+
+
+#Test 3: Both Combined (--close 15 --anchor-points ...) — once you see which setting produces the cleanest result, simply add --close 15 and/or --anchor-points to the python run.py command inside batch_videomama.sh.
 ```
 
-For example, If you have setup using above command, this example bash will work.
+---
+
+## Automated Batch Processing (`batch_videomama.sh`)
+
+Pairs `input/video/seg_*.mp4` with `input/mask/sam3/mask_output2_20s_pt*.mp4`, automatically extracts `--frame-offset` from the `seg_<START>_<END>.mp4` filename, skips already-rendered segments (safe resume), stitches all segments losslessly into `vidmama_full_merged.mp4`, and runs `check_frames.py` at completion.
+
 ```bash
-python inference_onestep_folder.py \
-    --base_model_path "checkpoints/stable-video-diffusion-img2vid-xt" \
-    --unet_checkpoint_path "checkpoints/VideoMaMa" \
-    --image_root_path "/assets/example/image" \
-    --mask_root_path "assets/example/mask" \
-    --output_dir "assets/example" \
-    --keep_aspect_ratio 
+# Preview paired files, offsets, and commands without running inference
+bash ~/Documents/sam3-masker/VideoMaMa/batch_videomama.sh --dry-run
+
+# Process only the first 2 segments to test settings
+bash ~/Documents/sam3-masker/VideoMaMa/batch_videomama.sh --limit 2
+
+# Process all remaining segments and merge
+bash ~/Documents/sam3-masker/VideoMaMa/batch_videomama.sh
 ```
 
-For more information about inference setting, please check [inference readme](inference.md).
+---
 
-# 🚂🚃🚃🚃🚃 Training
+## Compositing & Object Removal in Kdenlive
 
-### Generating training dataset
-Please check [Data pipeline README](data_pipeline/data_pipeline.md).
+### 1. Eliminating Faint Motion-Blur Glow on Fast Swords
+If fast-moving props show a faint gray halo in the alpha matte, crush the bottom 15–20% of gray values back to pure black:
+* **Via FFmpeg:**
+  ```bash
+  ffmpeg -y -i vidmama_full_merged.mp4 \
+    -vf "lutyuv=y='clip((val-45)*255/(235-45),0,255)'" \
+    -c:v libx264 -crf 14 -pix_fmt yuv420p vidmama_clean_edges.mp4
+  ```
+* **In Kdenlive:** Apply the **Levels** effect onto the matte and set **Input Black** to `40–55` and **Input White** to `235`.
 
-### Model Training
-Please check [training README](training.md).
-
-<!-- # Evaluation
-Please check [evaluation readme](evaluation/README.md). -->
-
-# 🎓 Citation
-```
-@article{lim2026videomama,
-  title={VideoMaMa: Mask-Guided Video Matting via Generative Prior},
-  author={Lim, Sangbeom and Oh, Seoung Wug and Huang, Jiahui and Yoon, Heeji and Kim, Seungryong and Lee, Joon-Young},
-  journal={arXiv preprint arXiv:2601.14255},
-  year={2026}
-}
-```
-
-
-## 🙏 Acknowledgments
-- **SAM2**: Meta AI's Segment Anything 2
-- **Stable Video Diffusion**: Stability AI's video generation model
-- **Gradio**: For the amazing UI framework
-
-## 📧 Contact
-For questions or issues, please open an issue on our GitHub repository.
-
-We welcome any feedback, questions, or opportunities for collaboration. If you are interested in using this model for industrial applications, or have specific questions about the architecture and training, please feel free to reach out.
-
-## 📄 License
-The code in this repository is released under the [CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/) license, unless otherwise specified.
-
-This repository builds on implementations and ideas from the [Hugging Face](https://huggingface.co) ecosystem and the [diffusion-e2e-ft](https://github.com/VisualComputingInstitute/diffusion-e2e-ft) project. Many thanks to the original authors and contributors for their open-source work.
-
-The VideoMaMa model checkpoints (specifically `VideoMama/unet/*` and `dino_projection_mlp.pth`) are subject to the [Stability AI Community License](https://huggingface.co/stabilityai/stable-video-diffusion-img2vid/blob/main/LICENSE.md#:~:text=%22Agreement%22%20means%20this%20Stability%20AI,updated%20from%20time%20to%20time).
+### 2. Erasing the Tracked Person in Kdenlive
+1. **Track V1 (Bottom):** Place your **clean background plate** (empty scene without the person).
+2. **Track V2 (Middle):** Place your **original video** (`sample01-trimmed.mp4`).
+3. Drag the **Shape Alpha** effect (under *Alpha, Mask and Keying*) onto the **original video clip on Track V2**:
+   * **Resource:** Select **Custom file** and load `vidmama_full_merged.mp4`.
+   * **Use Luma / Alpha:** Set to **Luma**.
+   * **Invert:** Check **Invert** (makes the white person transparent so Track V1 shows through, while keeping the black background opaque).
+   * **Softness:** Set to `0`.
